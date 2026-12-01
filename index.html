@@ -1,0 +1,204 @@
+
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CHICHO DUO 💜</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#100b1b;color:#fff;font-family:Tahoma,Arial,sans-serif;padding:22px}
+main{max-width:520px;margin:auto}
+h1{text-align:center;color:#c69aff;font-size:34px;margin:25px 0 5px}
+.sub{text-align:center;color:#b9a8cc;margin-bottom:25px}
+.card{background:#211630;border:1px solid #49315f;border-radius:18px;padding:18px;margin:15px 0}
+input,button{width:100%;padding:14px;border-radius:11px;font-size:16px;margin:7px 0}
+input{background:#120d1c;color:white;border:1px solid #67478a}
+button{background:#a66bfa;color:#170d25;border:0;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.5}
+.secondary{background:#39264e;color:white}
+.small{color:#c6b5d8;font-size:13px}
+.hidden{display:none}
+.question{border-bottom:1px solid #49315f;padding:12px 0}
+.answer{color:#d9c4ff;margin:8px 0;overflow-wrap:anywhere}
+#status{color:#d4b5ff;text-align:center;min-height:25px}
+.code{font-size:27px;color:#d5aaff;text-align:center;letter-spacing:3px}
+</style>
+</head>
+<body>
+<main>
+<h1>CHICHO DUO 💜</h1>
+<p class="sub">دو نفر، یک اتاق، کلی خنده!</p>
+<p id="status"></p>
+
+<section id="home">
+<div class="card">
+<h3>ساخت اتاق جدید ✨</h3>
+<input id="createName" placeholder="اسم خودت رو بنویس">
+<button id="createBtn">ساخت اتاق</button>
+</div>
+<div class="card">
+<h3>ورود به اتاق چیچو 💜</h3>
+<input id="joinName" placeholder="اسم خودت رو بنویس">
+<input id="joinCode" placeholder="کد اتاق">
+<button id="joinBtn" class="secondary">ورود به اتاق</button>
+</div>
+</section>
+
+<section id="game" class="hidden">
+<div class="card">
+<h3>کد اتاق شما</h3>
+<div id="roomCode" class="code"></div>
+<p id="players" class="small"></p>
+<button id="copyBtn" class="secondary">کپی کد اتاق</button>
+</div>
+<div class="card">
+<h3>سؤال‌های دونفره 🎲</h3>
+<p class="small">هر نفر جواب خودش رو ثبت کنه.</p>
+<div id="questions"></div>
+</div>
+<div class="card">
+<h3>نتیجه‌ی شباهت 💜</h3>
+<div id="score">هنوز جوابی ثبت نشده.</div>
+</div>
+</section>
+</main>
+
+<script>
+const SUPABASE_URL = "https://cwmtyznmftcaayzoqfen.supabase.co";
+const SUPABASE_KEY = "sb_publishable_ONwutfXDIB-HemiF6aKLFw_G9dl059_";
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+let currentRoom = null;
+let currentUser = null;
+
+const $ = id => document.getElementById(id);
+function status(message){ $("status").textContent = message; }
+
+async function signIn(){
+  const {data,error} = await db.auth.getSession();
+  if(error) throw error;
+  if(data.session){
+    currentUser = data.session.user;
+    return;
+  }
+  const result = await db.auth.signInAnonymously();
+  if(result.error) throw result.error;
+  currentUser = result.data.user;
+}
+
+async function createRoom(){
+  try{
+    status("در حال ساخت اتاق...");
+    await signIn();
+    const name = $("createName").value.trim();
+    if(!name) throw new Error("اول اسمت رو وارد کن.");
+    const {data,error} = await db.rpc("create_game_room",{p_name:name});
+    if(error) throw error;
+    await openRoom(data[0].room_id,data[0].room_code);
+  }catch(e){status(e.message);}
+}
+
+async function joinRoom(){
+  try{
+    status("در حال ورود...");
+    await signIn();
+    const name = $("joinName").value.trim();
+    const code = $("joinCode").value.trim();
+    if(!name || !code) throw new Error("اسم و کد اتاق رو وارد کن.");
+    const {data,error} = await db.rpc("join_game_room",{
+      p_code:code,p_name:name
+    });
+    if(error) throw error;
+    await openRoom(data[0].room_id,data[0].room_code);
+  }catch(e){status(e.message);}
+}
+
+async function openRoom(id,code){
+  currentRoom = id;
+  $("home").classList.add("hidden");
+  $("game").classList.remove("hidden");
+  $("roomCode").textContent = code;
+  status("به اتاق خوش اومدی! 💜");
+  await refresh();
+}
+
+async function refresh(){
+  const [p,q,a] = await Promise.all([
+    db.from("players").select("name,user_id").eq("room_id",currentRoom),
+    db.from("questions").select("id,prompt"),
+    db.from("answers").select("question_id,user_id,answer").eq("room_id",currentRoom)
+  ]);
+  if(p.error || q.error || a.error){
+    status((p.error || q.error || a.error).message);
+    return;
+  }
+  $("players").textContent =
+    "بازیکن‌ها: " + p.data.map(x=>x.name).join(" و ");
+
+  const answers = a.data;
+  $("questions").innerHTML = q.data.map(question=>{
+    const mine = answers.find(x=>
+      x.question_id===question.id && x.user_id===currentUser.id
+    );
+    const others = answers.filter(x=>
+      x.question_id===question.id && x.user_id!==currentUser.id
+    );
+    return `<div class="question">
+      <b>${escapeHTML(question.prompt)}</b>
+      <p class="answer">${mine ? "جواب تو: "+escapeHTML(mine.answer) : "هنوز جواب ندادی."}</p>
+      ${others.map(x=>`<p class="answer">جواب بازیکن دوم: ${escapeHTML(x.answer)}</p>`).join("")}
+      ${mine ? "" : `<input id="a_${question.id}" placeholder="جوابت رو بنویس">
+      <button onclick="sendAnswer('${question.id}')">ثبت جواب</button>`}
+    </div>`;
+  }).join("");
+
+  const paired = q.data.map(question=>{
+    const mine=answers.find(x=>x.question_id===question.id && x.user_id===currentUser.id);
+    const other=answers.find(x=>x.question_id===question.id && x.user_id!==currentUser.id);
+    return mine && other ? [mine.answer.trim().toLowerCase(),other.answer.trim().toLowerCase()] : null;
+  }).filter(Boolean);
+
+  if(!paired.length){
+    $("score").textContent="منتظر جواب‌های هر دو نفر هستیم! 💜";
+  }else{
+    const matches=paired.filter(x=>x[0]===x[1]).length;
+    const percent=Math.round(matches/paired.length*100);
+    $("score").innerHTML=`<div class="code">${percent}٪</div>
+      شباهت در ${paired.length} سؤال از سؤال‌های پاسخ‌داده‌شده`;
+  }
+}
+
+function escapeHTML(value){
+  return String(value).replace(/[&<>"']/g,c=>({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  })[c]);
+}
+
+async function sendAnswer(questionId){
+  try{
+    const answer=$("a_"+questionId).value.trim();
+    if(!answer) return status("اول جوابت رو بنویس.");
+    const {error}=await db.from("answers").insert({
+      room_id:currentRoom,
+      question_id:questionId,
+      user_id:currentUser.id,
+      answer
+    });
+    if(error) throw error;
+    status("جوابت ثبت شد! 💜");
+    await refresh();
+  }catch(e){status(e.message);}
+}
+
+$("createBtn").onclick=createRoom;
+$("joinBtn").onclick=joinRoom;
+$("copyBtn").onclick=()=>{
+  navigator.clipboard.writeText($("roomCode").textContent)
+    .then(()=>status("کد اتاق کپی شد!"));
+};
+</script>
+</body>
+                                      </html>
+  
