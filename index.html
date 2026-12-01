@@ -38,6 +38,7 @@ button:disabled{opacity:.5}
 <input id="createName" placeholder="اسم خودت رو بنویس">
 <button id="createBtn">ساخت اتاق</button>
 </div>
+
 <div class="card">
 <h3>ورود به اتاق چیچو 💜</h3>
 <input id="joinName" placeholder="اسم خودت رو بنویس">
@@ -52,15 +53,19 @@ button:disabled{opacity:.5}
 <div id="roomCode" class="code"></div>
 <p id="players" class="small"></p>
 <button id="copyBtn" class="secondary">کپی کد اتاق</button>
+<button id="refreshBtn" class="secondary">تازه‌سازی جواب‌ها 🔄</button>
 </div>
+
 <div class="card">
 <h3>سؤال‌های دونفره 🎲</h3>
 <p class="small">هر نفر جواب خودش رو ثبت کنه.</p>
 <div id="questions"></div>
 </div>
+
 <div class="card">
 <h3>نتیجه‌ی شباهت 💜</h3>
-<div id="score">هنوز جوابی ثبت نشده.</div>
+<div id="score">منتظر جواب‌های هر دو نفر هستیم!</div>
+<p class="small">درصد شباهت تقریبی و بر اساس معنی جواب‌هاست.</p>
 </div>
 </section>
 </main>
@@ -68,137 +73,325 @@ button:disabled{opacity:.5}
 <script>
 const SUPABASE_URL = "https://cwmtyznmftcaayzoqfen.supabase.co";
 const SUPABASE_KEY = "sb_publishable_ONwutfXDIB-HemiF6aKLFw_G9dl059_";
+
+const WORKER_URL =
+"https://chicho-duo-ai.hesammousavi052.workers.dev/";
+
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 let currentRoom = null;
 let currentUser = null;
+let refreshing = false;
 
 const $ = id => document.getElementById(id);
-function status(message){ $("status").textContent = message; }
 
-async function signIn(){
+function status(message) {
+  $("status").textContent = message;
+}
+
+async function signIn() {
   const {data,error} = await db.auth.getSession();
   if(error) throw error;
-  if(data.session){
+
+  if(data.session) {
     currentUser = data.session.user;
     return;
   }
+
   const result = await db.auth.signInAnonymously();
   if(result.error) throw result.error;
+
   currentUser = result.data.user;
 }
 
-async function createRoom(){
-  try{
+async function createRoom() {
+  try {
     status("در حال ساخت اتاق...");
-    await signIn();
     const name = $("createName").value.trim();
+
     if(!name) throw new Error("اول اسمت رو وارد کن.");
-    const {data,error} = await db.rpc("create_game_room",{p_name:name});
+
+    await signIn();
+
+    const {data,error} = await db.rpc(
+      "create_game_room",
+      {p_name:name}
+    );
+
     if(error) throw error;
+
     await openRoom(data[0].room_id,data[0].room_code);
-  }catch(e){status(e.message);}
+
+  } catch(e) {
+    status(e.message);
+  }
 }
 
-async function joinRoom(){
-  try{
+async function joinRoom() {
+  try {
     status("در حال ورود...");
-    await signIn();
     const name = $("joinName").value.trim();
     const code = $("joinCode").value.trim();
-    if(!name || !code) throw new Error("اسم و کد اتاق رو وارد کن.");
-    const {data,error} = await db.rpc("join_game_room",{
-      p_code:code,p_name:name
-    });
+
+    if(!name || !code) {
+      throw new Error("اسم و کد اتاق رو وارد کن.");
+    }
+
+    await signIn();
+
+    const {data,error} = await db.rpc(
+      "join_game_room",
+      {p_code:code,p_name:name}
+    );
+
     if(error) throw error;
+
     await openRoom(data[0].room_id,data[0].room_code);
-  }catch(e){status(e.message);}
+
+  } catch(e) {
+    status(e.message);
+  }
 }
 
-async function openRoom(id,code){
+async function openRoom(id,code) {
   currentRoom = id;
+
   $("home").classList.add("hidden");
   $("game").classList.remove("hidden");
   $("roomCode").textContent = code;
+
   status("به اتاق خوش اومدی! 💜");
+
   await refresh();
 }
 
-async function refresh(){
-  const [p,q,a] = await Promise.all([
-    db.from("players").select("name,user_id").eq("room_id",currentRoom),
-    db.from("questions").select("id,prompt"),
-    db.from("answers").select("question_id,user_id,answer").eq("room_id",currentRoom)
-  ]);
-  if(p.error || q.error || a.error){
-    status((p.error || q.error || a.error).message);
-    return;
-  }
-  $("players").textContent =
-    "بازیکن‌ها: " + p.data.map(x=>x.name).join(" و ");
-
-  const answers = a.data;
-  $("questions").innerHTML = q.data.map(question=>{
-    const mine = answers.find(x=>
-      x.question_id===question.id && x.user_id===currentUser.id
-    );
-    const others = answers.filter(x=>
-      x.question_id===question.id && x.user_id!==currentUser.id
-    );
-    return `<div class="question">
-      <b>${escapeHTML(question.prompt)}</b>
-      <p class="answer">${mine ? "جواب تو: "+escapeHTML(mine.answer) : "هنوز جواب ندادی."}</p>
-      ${others.map(x=>`<p class="answer">جواب بازیکن دوم: ${escapeHTML(x.answer)}</p>`).join("")}
-      ${mine ? "" : `<input id="a_${question.id}" placeholder="جوابت رو بنویس">
-      <button onclick="sendAnswer('${question.id}')">ثبت جواب</button>`}
-    </div>`;
-  }).join("");
-
-  const paired = q.data.map(question=>{
-    const mine=answers.find(x=>x.question_id===question.id && x.user_id===currentUser.id);
-    const other=answers.find(x=>x.question_id===question.id && x.user_id!==currentUser.id);
-    return mine && other ? [mine.answer.trim().toLowerCase(),other.answer.trim().toLowerCase()] : null;
-  }).filter(Boolean);
-
-  if(!paired.length){
-    $("score").textContent="منتظر جواب‌های هر دو نفر هستیم! 💜";
-  }else{
-    const matches=paired.filter(x=>x[0]===x[1]).length;
-    const percent=Math.round(matches/paired.length*100);
-    $("score").innerHTML=`<div class="code">${percent}٪</div>
-      شباهت در ${paired.length} سؤال از سؤال‌های پاسخ‌داده‌شده`;
-  }
-}
-
-function escapeHTML(value){
+function escapeHTML(value) {
   return String(value).replace(/[&<>"']/g,c=>({
-    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+    "&":"&amp;",
+    "<":"&lt;",
+    ">":"&gt;",
+    '"':"&quot;",
+    "'":"&#39;"
   })[c]);
 }
 
-async function sendAnswer(questionId){
-  try{
-    const answer=$("a_"+questionId).value.trim();
-    if(!answer) return status("اول جوابت رو بنویس.");
-    const {error}=await db.from("answers").insert({
+async function compareMeaning(a,b) {
+  const response = await fetch(WORKER_URL,{
+    method:"POST",
+    headers:{
+      "Content-Type":"application/json"
+    },
+    body:JSON.stringify({a,b})
+  });
+
+  if(!response.ok) {
+    throw new Error("مقایسه جواب‌ها انجام نشد.");
+  }
+
+  const result = await response.json();
+
+  if(typeof result.similarity !== "number") {
+    throw new Error("نتیجه‌ی مقایسه معتبر نیست.");
+  }
+
+  return result.similarity;
+}
+
+async function getSimilarity(questionId,a,b) {
+  const sorted = [a,b].sort();
+
+  const cacheKey =
+    "chicho-score-" +
+    currentRoom + "-" +
+    questionId + "-" +
+    JSON.stringify(sorted);
+
+  try {
+    const saved = localStorage.getItem(cacheKey);
+    if(saved !== null) return Number(saved);
+  } catch(e) {}
+
+  const score = await compareMeaning(a,b);
+
+  try {
+    localStorage.setItem(cacheKey,String(score));
+  } catch(e) {}
+
+  return score;
+}
+
+async function calculateScore(questions,answers) {
+  const paired = questions.map(question => {
+    const first = answers.find(x =>
+      x.question_id === question.id
+    );
+
+    const second = answers.filter(x =>
+      x.question_id === question.id
+    );
+
+    if(second.length < 2) return null;
+
+    return {
+      id:question.id,
+      a:second[0].answer,
+      b:second[1].answer
+    };
+  }).filter(Boolean);
+
+  if(!paired.length) {
+    $("score").textContent =
+      "منتظر جواب‌های هر دو نفر هستیم! 💜";
+    return;
+  }
+
+  $("score").textContent =
+    "در حال مقایسه‌ی معنی جواب‌ها... 💜";
+
+  const scores = [];
+
+  for(const item of paired) {
+    try {
+      const value = await getSimilarity(
+        item.id,
+        item.a,
+        item.b
+      );
+
+      scores.push(value);
+    } catch(e) {
+      status("مقایسه‌ی بعضی جواب‌ها انجام نشد. دوباره تازه‌سازی کن.");
+    }
+  }
+
+  if(!scores.length) {
+    $("score").textContent =
+      "فعلاً نتیجه‌ای دریافت نشد. دوباره امتحان کن.";
+    return;
+  }
+
+  const average = Math.round(
+    scores.reduce((sum,value)=>sum+value,0) /
+    scores.length
+  );
+
+  $("score").innerHTML =
+    `<div class="code">${average}٪</div>
+    شباهت معنایی در ${scores.length} سؤال`;
+
+}
+
+async function refresh() {
+  if(!currentRoom || refreshing) return;
+
+  refreshing = true;
+
+  try {
+    const [p,q,a] = await Promise.all([
+      db.from("players")
+        .select("name,user_id")
+        .eq("room_id",currentRoom),
+
+      db.from("questions")
+        .select("id,prompt"),
+
+      db.from("answers")
+        .select("question_id,user_id,answer")
+        .eq("room_id",currentRoom)
+    ]);
+
+    if(p.error || q.error || a.error) {
+      throw p.error || q.error || a.error;
+    }
+
+    $("players").textContent =
+      "بازیکن‌ها: " +
+      p.data.map(x=>x.name).join(" و ");
+
+    const answers = a.data;
+
+    $("questions").innerHTML = q.data.map(question => {
+      const mine = answers.find(x =>
+        x.question_id === question.id &&
+        x.user_id === currentUser.id
+      );
+
+      const others = answers.filter(x =>
+        x.question_id === question.id &&
+        x.user_id !== currentUser.id
+      );
+
+      return `<div class="question">
+        <b>${escapeHTML(question.prompt)}</b>
+
+        <p class="answer">
+          ${mine
+            ? "جواب تو: " + escapeHTML(mine.answer)
+            : "هنوز جواب ندادی."}
+        </p>
+
+        ${others.map(x =>
+          `<p class="answer">
+            جواب بازیکن دوم: ${escapeHTML(x.answer)}
+          </p>`
+        ).join("")}
+
+        ${mine ? "" : `
+          <input
+            id="a_${question.id}"
+            placeholder="جوابت رو بنویس"
+          >
+          <button onclick="sendAnswer('${question.id}')">
+            ثبت جواب
+          </button>
+        `}
+      </div>`;
+    }).join("");
+
+    await calculateScore(q.data,answers);
+
+  } catch(e) {
+    status(e.message || "خطایی رخ داد.");
+  } finally {
+    refreshing = false;
+  }
+}
+
+async function sendAnswer(questionId) {
+  try {
+    const input = $("a_" + questionId);
+    const answer = input.value.trim();
+
+    if(!answer) {
+      return status("اول جوابت رو بنویس.");
+    }
+
+    const {error} = await db.from("answers").insert({
       room_id:currentRoom,
       question_id:questionId,
       user_id:currentUser.id,
-      answer
+      answer:answer
     });
+
     if(error) throw error;
+
     status("جوابت ثبت شد! 💜");
     await refresh();
-  }catch(e){status(e.message);}
+
+  } catch(e) {
+    status(e.message);
+  }
 }
 
-$("createBtn").onclick=createRoom;
-$("joinBtn").onclick=joinRoom;
-$("copyBtn").onclick=()=>{
-  navigator.clipboard.writeText($("roomCode").textContent)
-    .then(()=>status("کد اتاق کپی شد!"));
+$("createBtn").onclick = createRoom;
+$("joinBtn").onclick = joinRoom;
+$("refreshBtn").onclick = refresh;
+
+$("copyBtn").onclick = () => {
+  navigator.clipboard.writeText(
+    $("roomCode").textContent
+  ).then(() => status("کد اتاق کپی شد!"));
 };
 </script>
 </body>
-                                      </html>
-  
+</html>
